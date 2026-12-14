@@ -1,17 +1,40 @@
 import { useEffect, useState } from "react";
 import type { Project } from "./db";
 import { listProjects, addProject, deleteProject } from "./db";
+import type { Scene } from "./planner";
+import { generateStoryboard } from "./planner";
+
+type FullProject = Project & {
+  durationSec?: number;
+  mood?: string;
+  format?: string;
+  scenes?: Scene[];
+};
+
+const selectStyle = {
+  width: "100%",
+  background: "#050b18",
+  color: "#e8efff",
+  border: "1px solid #1d3466",
+  borderRadius: 10,
+  padding: 12,
+  margin: "8px 0",
+  fontSize: "1rem",
+} as const;
 
 export default function App() {
-  const [projects, setProjects] = useState<Project[]>([]);
+  const [projects, setProjects] = useState<FullProject[]>([]);
   const [showForm, setShowForm] = useState(false);
   const [title, setTitle] = useState("");
   const [description, setDescription] = useState("");
+  const [durationSec, setDurationSec] = useState(30);
+  const [mood, setMood] = useState("Masaya");
+  const [format, setFormat] = useState("9:16");
   const [error, setError] = useState("");
 
   async function refresh() {
     try {
-      setProjects(await listProjects());
+      setProjects((await listProjects()) as FullProject[]);
     } catch {
       setError("Hindi mabasa ang local storage ng browser na ito.");
     }
@@ -27,12 +50,17 @@ export default function App() {
       return;
     }
     try {
-      await addProject({
+      const project: FullProject = {
         id: crypto.randomUUID(),
         title: title.trim(),
         description: description.trim(),
         createdAt: Date.now(),
-      });
+        durationSec,
+        mood,
+        format,
+        scenes: generateStoryboard({ idea: description, durationSec, mood }),
+      };
+      await addProject(project);
       setTitle("");
       setDescription("");
       setError("");
@@ -76,14 +104,38 @@ export default function App() {
             onChange={(e) => setTitle(e.target.value)}
           />
           <textarea
-            placeholder="Ilarawan ang video (opsyonal)"
+            placeholder="Ideya ng video (hal. Isang araw sa palengke)"
             rows={4}
             value={description}
             onChange={(e) => setDescription(e.target.value)}
           />
+          <label className="muted">Haba ng video</label>
+          <select
+            style={selectStyle}
+            value={durationSec}
+            onChange={(e) => setDurationSec(Number(e.target.value))}
+          >
+            <option value={15}>15 segundo</option>
+            <option value={30}>30 segundo</option>
+            <option value={45}>45 segundo</option>
+            <option value={60}>60 segundo</option>
+          </select>
+          <label className="muted">Mood</label>
+          <select style={selectStyle} value={mood} onChange={(e) => setMood(e.target.value)}>
+            <option>Masaya</option>
+            <option>Dramatiko</option>
+            <option>Cinematic</option>
+            <option>Informative</option>
+          </select>
+          <label className="muted">Format</label>
+          <select style={selectStyle} value={format} onChange={(e) => setFormat(e.target.value)}>
+            <option value="9:16">9:16 (TikTok, Reels)</option>
+            <option value="16:9">16:9 (YouTube)</option>
+            <option value="1:1">1:1 (Square)</option>
+          </select>
           <div className="row">
             <button className="primary" onClick={save}>
-              I-save
+              I-save at Gumawa ng Storyboard
             </button>
             <button className="ghost" onClick={() => setShowForm(false)}>
               Kanselahin
@@ -101,6 +153,27 @@ export default function App() {
             <div className="card" key={p.id}>
               <strong>{p.title}</strong>
               {p.description && <p className="muted">{p.description}</p>}
+              {p.scenes && (
+                <>
+                  <p className="muted">
+                    {p.format} · {p.durationSec}s · {p.mood} · {p.scenes.length} eksena
+                  </p>
+                  <details>
+                    <summary>Tingnan ang storyboard (template, hindi AI)</summary>
+                    {p.scenes.map((s) => (
+                      <div key={s.number} style={{ marginTop: 10 }}>
+                        <strong>
+                          {s.number}. {s.title} ({s.seconds}s)
+                        </strong>
+                        <p className="muted">{s.description}</p>
+                        <p className="muted">Camera: {s.camera}</p>
+                        <p className="muted">Transition: {s.transition}</p>
+                        {s.overlay && <p className="muted">Text: {s.overlay}</p>}
+                      </div>
+                    ))}
+                  </details>
+                </>
+              )}
               <button className="ghost small" onClick={() => remove(p.id)}>
                 Burahin
               </button>
