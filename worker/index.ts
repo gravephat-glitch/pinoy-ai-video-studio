@@ -11,6 +11,7 @@ interface KvLike {
 
 interface Env {
   MCP_TOKEN?: string;
+  APP_TOKEN?: string;
   ASSETS: { fetch(request: Request): Promise<Response> };
   JOBS: KvLike;
 }
@@ -45,8 +46,14 @@ function safeEqual(a: string, b: string): boolean {
   return diff === 0;
 }
 
+function bearerOk(request: Request, expected: string): boolean {
+  const auth = request.headers.get("Authorization") ?? "";
+  const token = auth.startsWith("Bearer ") ? auth.slice(7) : "";
+  return safeEqual(token, expected);
+}
+
 function createServer(env: Env) {
-  const server = new McpServer({ name: "pinoy-ai-video-studio", version: "0.2.0" });
+  const server = new McpServer({ name: "pinoy-ai-video-studio", version: "0.3.0" });
 
   server.registerTool(
     "list_video_templates",
@@ -125,17 +132,46 @@ function createServer(env: Env) {
 export default {
   async fetch(request: Request, env: Env, ctx: ExecutionContext) {
     const url = new URL(request.url);
+
     if (url.pathname === "/mcp" || url.pathname.startsWith("/mcp/")) {
       if (!env.MCP_TOKEN) {
         return json({ error: "Hindi pa naka-set up ang server." }, 503);
       }
-      const auth = request.headers.get("Authorization") ?? "";
-      const token = auth.startsWith("Bearer ") ? auth.slice(7) : "";
-      if (!safeEqual(token, env.MCP_TOKEN)) {
+      if (!bearerOk(request, env.MCP_TOKEN)) {
         return json({ error: "Unauthorized" }, 401, { "WWW-Authenticate": "Bearer" });
       }
       return createMcpHandler(() => createServer(env))(request, env, ctx);
     }
+
+    if (url.pathname === "/api/projects") {
+      if (request.method !== "GET") {
+        return json({ error: "Method not allowed" }, 405, { Allow: "GET" });
+      }
+      if (!env.APP_TOKEN) {
+        return json({ error: "Hindi pa naka-set up ang server." }, 503);
+      }
+      if (!bearerOk(request, env.APP_TOKEN)) {
+        return json({ error: "Unauthorized" }, 401, { "WWW-Authenticate": "Bearer" });
+      }
+      const listed = await env.JOBS.list({ prefix: "project:", limit: 20 });
+      const rows = await Promise.all(
+        listed.keys.map(async (k) => {
+          const raw = await env.JOBS.get(k.name);
+          if (!raw) return null;
+          try {
+            return JSON.parse(raw);
+          } catch {
+            return null;
+          }
+        })
+      );
+      return json({ projects: rows.filter(Boolean) }, 200, { "Cache-Control": "no-store" });
+    }
+
+    if (url.pathname.startsWith("/api/")) {
+      return json({ error: "Not found" }, 404);
+    }
+
     return env.ASSETS.fetch(request);
   },
 };
