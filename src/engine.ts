@@ -1,4 +1,5 @@
 export type Effect = "zoom-in" | "zoom-out" | "pan-left" | "pan-right" | "tilt-up";
+export type FitMode = "fill" | "fit";
 
 export const EFFECTS: Effect[] = ["zoom-in", "pan-left", "pan-right", "zoom-out", "tilt-up"];
 
@@ -13,19 +14,26 @@ export function formatSize(format: string): { width: number; height: number } {
   return { width: 540, height: 960 };
 }
 
+export function exportSize(format: string): { width: number; height: number } {
+  if (format === "16:9") return { width: 1280, height: 720 };
+  if (format === "1:1") return { width: 720, height: 720 };
+  return { width: 720, height: 1280 };
+}
+
 function drawClip(
   ctx: CanvasRenderingContext2D,
   W: number,
   H: number,
   clip: Clip,
   progress: number,
-  alpha: number
+  alpha: number,
+  mode: FitMode
 ) {
   const p = Math.min(1, Math.max(0, progress));
   const iw = clip.bitmap.width;
   const ih = clip.bitmap.height;
   if (iw < 1 || ih < 1) return;
-  const base = Math.max(W / iw, H / ih);
+  const base = mode === "fit" ? Math.min(W / iw, H / ih) : Math.max(W / iw, H / ih);
   let z = 1;
   let dxF = 0;
   let dyF = 0;
@@ -66,7 +74,8 @@ export function renderFrame(
   H: number,
   clips: Clip[],
   perClipMs: number,
-  tMs: number
+  tMs: number,
+  mode: FitMode = "fill"
 ) {
   ctx.fillStyle = "#000";
   ctx.fillRect(0, 0, W, H);
@@ -78,10 +87,10 @@ export function renderFrame(
   const local = t - i * perClipMs;
   const span = perClipMs + FADE_MS;
   const eff = local + (i > 0 ? FADE_MS : 0);
-  drawClip(ctx, W, H, clips[i], eff / span, 1);
+  drawClip(ctx, W, H, clips[i], eff / span, 1, mode);
   const fadeStart = perClipMs - FADE_MS;
   if (i < n - 1 && local > fadeStart) {
     const f = local - fadeStart;
-    drawClip(ctx, W, H, clips[i + 1], f / span, f / FADE_MS);
+    drawClip(ctx, W, H, clips[i + 1], f / span, f / FADE_MS, mode);
   }
 }
