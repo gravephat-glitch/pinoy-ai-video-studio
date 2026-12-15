@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import type { ChangeEvent } from "react";
 import type { ProjectImage, StudioProject } from "./images";
 import { MAX_IMAGES, prepareImage } from "./images";
+import Preview from "./Preview";
 
 type Props = {
   project: StudioProject;
@@ -14,6 +15,7 @@ export default function ProjectCard({ project, onSave, onRemove, onError }: Prop
   const images = project.images ?? [];
   const [urls, setUrls] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState(false);
+  const [showPreview, setShowPreview] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -143,6 +145,15 @@ export default function ProjectCard({ project, onSave, onRemove, onError }: Prop
           ))}
         </div>
       )}
+
+      {showPreview && images.length > 0 && (
+        <Preview
+          images={images}
+          format={project.format ?? "9:16"}
+          onClose={() => setShowPreview(false)}
+        />
+      )}
+
       <input
         ref={inputRef}
         type="file"
@@ -151,17 +162,27 @@ export default function ProjectCard({ project, onSave, onRemove, onError }: Prop
         onChange={onPick}
         style={{ display: "none" }}
       />
-      <button
-        className="ghost small"
-        onClick={() => inputRef.current?.click()}
-        disabled={busy}
-        style={{ marginRight: 8 }}
-      >
-        {busy ? "Inihahanda..." : "+ Magdagdag ng larawan"}
-      </button>
-      <button className="ghost small" onClick={() => onRemove(project.id)}>
-        Burahin
-      </button>
+      <div style={{ marginTop: 8 }}>
+        <button
+          className="ghost small"
+          onClick={() => inputRef.current?.click()}
+          disabled={busy}
+          style={{ marginRight: 8 }}
+        >
+          {busy ? "Inihahanda..." : "+ Magdagdag ng larawan"}
+        </button>
+        <button
+          className="ghost small"
+          onClick={() => setShowPreview(true)}
+          disabled={images.length === 0}
+          style={{ marginRight: 8 }}
+        >
+          ▶ I-preview
+        </button>
+        <button className="ghost small" onClick={() => onRemove(project.id)}>
+          Burahin
+        </button>
+      </div>
     </div>
   );
 }
