@@ -1,8 +1,9 @@
 import { useEffect, useState } from "react";
 import { listProjects, addProject, deleteProject } from "./db";
 import { generateStoryboard } from "./planner";
-import type { SyncedProject } from "./sync";
 import { fetchProjects } from "./sync";
+import type { StudioProject } from "./images";
+import ProjectCard from "./ProjectCard";
 
 const TOKEN_KEY = "pinoy_app_token";
 
@@ -26,7 +27,7 @@ function readToken(): string {
 }
 
 export default function App() {
-  const [projects, setProjects] = useState<SyncedProject[]>([]);
+  const [projects, setProjects] = useState<StudioProject[]>([]);
   const [showForm, setShowForm] = useState(false);
   const [title, setTitle] = useState("");
   const [description, setDescription] = useState("");
@@ -42,7 +43,7 @@ export default function App() {
 
   async function refresh() {
     try {
-      setProjects((await listProjects()) as SyncedProject[]);
+      setProjects((await listProjects()) as StudioProject[]);
     } catch {
       setError("Hindi mabasa ang local storage ng browser na ito.");
     }
@@ -52,13 +53,18 @@ export default function App() {
     refresh();
   }, []);
 
+  async function saveProject(p: StudioProject) {
+    await addProject(p);
+    await refresh();
+  }
+
   async function save() {
     if (!title.trim()) {
       setError("Maglagay ng pangalan ng project.");
       return;
     }
     try {
-      const project: SyncedProject = {
+      const project: StudioProject = {
         id: crypto.randomUUID(),
         title: title.trim(),
         description: description.trim(),
@@ -105,8 +111,10 @@ export default function App() {
       return;
     }
     try {
+      const existing = new Map(projects.map((p) => [p.id, p]));
       for (const p of result.projects) {
-        await addProject(p);
+        const merged: StudioProject = { ...p, images: existing.get(p.id)?.images ?? [] };
+        await addProject(merged);
       }
     } catch {
       setError("Hindi na-save ang mga project sa phone.");
@@ -255,37 +263,13 @@ export default function App() {
           <p className="muted">Wala pang project. Pindutin ang "Bagong Project".</p>
         ) : (
           projects.map((p) => (
-            <div className="card" key={p.id}>
-              <strong>{p.title}</strong>
-              {p.source === "claude" && (
-                <p className="muted">Galing kay Claude (template, hindi AI)</p>
-              )}
-              {p.description && <p className="muted">{p.description}</p>}
-              {p.scenes && p.scenes.length > 0 && (
-                <>
-                  <p className="muted">
-                    {p.format} · {p.durationSec}s · {p.mood} · {p.scenes.length} eksena
-                  </p>
-                  <details>
-                    <summary>Tingnan ang storyboard (template, hindi AI)</summary>
-                    {p.scenes.map((s) => (
-                      <div key={s.number} style={{ marginTop: 10 }}>
-                        <strong>
-                          {s.number}. {s.title} ({s.seconds}s)
-                        </strong>
-                        <p className="muted">{s.description}</p>
-                        <p className="muted">Camera: {s.camera}</p>
-                        <p className="muted">Transition: {s.transition}</p>
-                        {s.overlay && <p className="muted">Text: {s.overlay}</p>}
-                      </div>
-                    ))}
-                  </details>
-                </>
-              )}
-              <button className="ghost small" onClick={() => remove(p.id)}>
-                Burahin
-              </button>
-            </div>
+            <ProjectCard
+              key={p.id}
+              project={p}
+              onSave={saveProject}
+              onRemove={remove}
+              onError={setError}
+            />
           ))
         )}
       </section>
