@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import type { ProjectImage } from "./images";
-import type { Clip } from "./engine";
-import { EFFECTS, formatSize, renderFrame } from "./engine";
+import type { Clip, FitMode } from "./engine";
+import { EFFECTS, exportSize, formatSize, renderFrame } from "./engine";
+import { canExport, exportWebM } from "./exporter";
 
 type Props = {
   images: ProjectImage[];
@@ -9,28 +10,53 @@ type Props = {
   onClose: () => void;
 };
 
+type Result = { url: string; size: number; name: string };
+
+const selectStyle = {
+  background: "#050b18",
+  color: "#e8efff",
+  border: "1px solid #1d3466",
+  borderRadius: 10,
+  padding: "6px 8px",
+} as const;
+
 export default function Preview({ images, format, onClose }: Props) {
   const size = formatSize(format);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const barRef = useRef<HTMLDivElement>(null);
   const clipsRef = useRef<Clip[]>([]);
   const elapsedRef = useRef(0);
+  const abortRef = useRef<AbortController | null>(null);
+  const resultRef = useRef<Result | null>(null);
   const [ready, setReady] = useState(false);
   const [error, setError] = useState("");
   const [playing, setPlaying] = useState(false);
   const [secPer, setSecPer] = useState(4);
+  const [mode, setMode] = useState<FitMode>("fill");
+  const [exporting, setExporting] = useState(false);
+  const [progress, setProgress] = useState(0);
+  const [exportError, setExportError] = useState("");
+  const [result, setResult] = useState<Result | null>(null);
   const perMs = secPer * 1000;
   const total = images.length * perMs;
+  const exportOk = canExport();
+  const maxW = format === "16:9" ? 560 : 360;
 
   function draw(t: number) {
     const canvas = canvasRef.current;
     if (!canvas) return;
     const ctx = canvas.getContext("2d");
     if (!ctx) return;
-    renderFrame(ctx, size.width, size.height, clipsRef.current, perMs, t);
+    renderFrame(ctx, size.width, size.height, clipsRef.current, perMs, t, mode);
     if (barRef.current) {
       barRef.current.style.width = `${Math.min(100, (t / total) * 100)}%`;
     }
+  }
+
+  function clearResult() {
+    if (resultRef.current) URL.revokeObjectURL(resultRef.current.url);
+    resultRef.current = null;
+    setResult(null);
   }
 
   useEffect(() => {
@@ -64,8 +90,15 @@ export default function Preview({ images, format, onClose }: Props) {
   }, [images]);
 
   useEffect(() => {
+    return () => {
+      abortRef.current?.abort();
+      if (resultRef.current) URL.revokeObjectURL(resultRef.current.url);
+    };
+  }, []);
+
+  useEffect(() => {
     if (ready) draw(elapsedRef.current);
-  }, [ready, secPer]);
+  }, [ready, secPer, mode]);
 
   useEffect(() => {
     if (!playing || !ready) return;
@@ -85,16 +118,16 @@ export default function Preview({ images, format, onClose }: Props) {
     };
     raf = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(raf);
-  }, [playing, ready, perMs]);
+  }, [playing, ready, perMs, mode]);
 
   function toggle() {
-    if (!ready) return;
+    if (!ready || exporting) return;
     if (!playing && elapsedRef.current >= total - 1) elapsedRef.current = 0;
     setPlaying(!playing);
   }
 
   function restart() {
-    if (!ready) return;
+    if (!ready || exporting) return;
     elapsedRef.current = 0;
     setPlaying(true);
   }
@@ -103,6 +136,53 @@ export default function Preview({ images, format, onClose }: Props) {
     elapsedRef.current = 0;
     setPlaying(false);
     setSecPer(value);
+    clearResult();
+  }
+
+  function changeMode(value: FitMode) {
+    elapsedRef.current = 0;
+    setPlaying(false);
+    setMode(value);
+    clearResult();
+  }
+
+  async function doExport() {
+    if (!ready || exporting) return;
+    setPlaying(false);
+    setExportError("");
+    clearResult();
+    setExporting(true);
+    setProgress(0);
+    const ctrl = new AbortController();
+    abortRef.current = ctrl;
+    try {
+      const dim = exportSize(format);
+      const blob = await exportWebM({
+        clips: clipsRef.current,
+        width: dim.width,
+        height: dim.height,
+        perMs,
+        mode,
+        onProgress: setProgress,
+        signal: ctrl.signal,
+      });
+      const r: Result = {
+        url: URL.createObjectURL(blob),
+        size: blob.size,
+        name: `pinoy-video-${Date.now()}.webm`,
+      };
+      resultRef.current = r;
+      setResult(r);
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : "";
+      setExportError(
+        msg === "aborted"
+          ? "Itinigil ang export."
+          : msg || "Hindi nagawa ang export sa device na ito."
+      );
+    }
+    abortRef.current = null;
+    setExporting(false);
   }
 
   return (
@@ -113,7 +193,7 @@ export default function Preview({ images, format, onClose }: Props) {
         height={size.height}
         style={{
           width: "100%",
-          maxWidth: format === "16:9" ? 560 : 360,
+          maxWidth: maxW,
           height: "auto",
           display: "block",
           margin: "0 auto",
@@ -127,7 +207,7 @@ export default function Preview({ images, format, onClose }: Props) {
           background: "#16284f",
           borderRadius: 2,
           margin: "8px auto 0",
-          maxWidth: format === "16:9" ? 560 : 360,
+          maxWidth: maxW,
         }}
       >
         <div
@@ -143,32 +223,99 @@ export default function Preview({ images, format, onClose }: Props) {
           : "Inihahanda ang mga larawan..."}
       </p>
       <div className="row" style={{ justifyContent: "center", flexWrap: "wrap" }}>
-        <button className="ghost small" onClick={toggle} disabled={!ready}>
+        <button className="ghost small" onClick={toggle} disabled={!ready || exporting}>
           {playing ? "⏸ Pause" : "▶ Play"}
         </button>
-        <button className="ghost small" onClick={restart} disabled={!ready}>
+        <button className="ghost small" onClick={restart} disabled={!ready || exporting}>
           ↺ Ulitin
         </button>
         <select
+          style={selectStyle}
           value={secPer}
+          disabled={exporting}
           onChange={(e) => changeSeconds(Number(e.target.value))}
           aria-label="Segundo bawat larawan"
-          style={{
-            background: "#050b18",
-            color: "#e8efff",
-            border: "1px solid #1d3466",
-            borderRadius: 10,
-            padding: "6px 8px",
-          }}
         >
           <option value={3}>3s bawat larawan</option>
           <option value={4}>4s bawat larawan</option>
           <option value={5}>5s bawat larawan</option>
         </select>
-        <button className="ghost small" onClick={onClose}>
+        <select
+          style={selectStyle}
+          value={mode}
+          disabled={exporting}
+          onChange={(e) => changeMode(e.target.value as FitMode)}
+          aria-label="Paano ilalagay ang larawan"
+        >
+          <option value="fill">Punuin ang frame</option>
+          <option value="fit">Isama ang buong larawan</option>
+        </select>
+        <button className="ghost small" onClick={onClose} disabled={exporting}>
           ✕ Isara
         </button>
       </div>
+
+      <div style={{ marginTop: 12, textAlign: "center" }}>
+        {exportOk ? (
+          exporting ? (
+            <>
+              <p className="muted">
+                Nire-record... {progress}%. Huwag i-lock ang screen o magpalit ng app.
+              </p>
+              <button className="ghost small" onClick={() => abortRef.current?.abort()}>
+                Itigil
+              </button>
+            </>
+          ) : (
+            <button className="primary" onClick={doExport} disabled={!ready}>
+              ⬇ I-export (WebM, 720p)
+            </button>
+          )
+        ) : (
+          <p className="muted">
+            Hindi suportado ng browser na ito ang pag-export ng WebM. Subukan ang Chrome.
+          </p>
+        )}
+        {exportError && <div className="error">{exportError}</div>}
+      </div>
+
+      {result && (
+        <div style={{ marginTop: 12 }}>
+          <video
+            src={result.url}
+            controls
+            playsInline
+            style={{
+              width: "100%",
+              maxWidth: maxW,
+              display: "block",
+              margin: "0 auto",
+              borderRadius: 12,
+              background: "#000",
+            }}
+          />
+          <p className="muted" style={{ textAlign: "center" }}>
+            WebM · {(result.size / 1048576).toFixed(1)} MB · walang tunog pa
+          </p>
+          <div style={{ textAlign: "center" }}>
+            <a
+              href={result.url}
+              download={result.name}
+              style={{
+                display: "inline-block",
+                border: "1px solid #1d3466",
+                borderRadius: 12,
+                padding: "8px 14px",
+                color: "#e8efff",
+                textDecoration: "none",
+                fontSize: "0.9rem",
+              }}
+            >
+              ⬇ I-download
+            </a>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
