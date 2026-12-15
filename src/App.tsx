@@ -1,15 +1,10 @@
 import { useEffect, useState } from "react";
-import type { Project } from "./db";
 import { listProjects, addProject, deleteProject } from "./db";
-import type { Scene } from "./planner";
 import { generateStoryboard } from "./planner";
+import type { SyncedProject } from "./sync";
+import { fetchProjects } from "./sync";
 
-type FullProject = Project & {
-  durationSec?: number;
-  mood?: string;
-  format?: string;
-  scenes?: Scene[];
-};
+const TOKEN_KEY = "pinoy_app_token";
 
 const selectStyle = {
   width: "100%",
@@ -22,8 +17,16 @@ const selectStyle = {
   fontSize: "1rem",
 } as const;
 
+function readToken(): string {
+  try {
+    return localStorage.getItem(TOKEN_KEY) ?? "";
+  } catch {
+    return "";
+  }
+}
+
 export default function App() {
-  const [projects, setProjects] = useState<FullProject[]>([]);
+  const [projects, setProjects] = useState<SyncedProject[]>([]);
   const [showForm, setShowForm] = useState(false);
   const [title, setTitle] = useState("");
   const [description, setDescription] = useState("");
@@ -31,10 +34,15 @@ export default function App() {
   const [mood, setMood] = useState("Masaya");
   const [format, setFormat] = useState("9:16");
   const [error, setError] = useState("");
+  const [info, setInfo] = useState("");
+  const [showSync, setShowSync] = useState(false);
+  const [token, setToken] = useState(readToken);
+  const [tokenInput, setTokenInput] = useState("");
+  const [syncing, setSyncing] = useState(false);
 
   async function refresh() {
     try {
-      setProjects((await listProjects()) as FullProject[]);
+      setProjects((await listProjects()) as SyncedProject[]);
     } catch {
       setError("Hindi mabasa ang local storage ng browser na ito.");
     }
@@ -50,7 +58,7 @@ export default function App() {
       return;
     }
     try {
-      const project: FullProject = {
+      const project: SyncedProject = {
         id: crypto.randomUUID(),
         title: title.trim(),
         description: description.trim(),
@@ -64,6 +72,7 @@ export default function App() {
       setTitle("");
       setDescription("");
       setError("");
+      setInfo("");
       setShowForm(false);
       refresh();
     } catch {
@@ -80,6 +89,55 @@ export default function App() {
     }
   }
 
+  async function doSync() {
+    const t = token || tokenInput.trim();
+    if (!t) {
+      setError("Ilagay muna ang password ng app.");
+      return;
+    }
+    setSyncing(true);
+    setError("");
+    setInfo("");
+    const result = await fetchProjects(t);
+    if (!result.ok) {
+      setError(result.message);
+      setSyncing(false);
+      return;
+    }
+    try {
+      for (const p of result.projects) {
+        await addProject(p);
+      }
+    } catch {
+      setError("Hindi na-save ang mga project sa phone.");
+      setSyncing(false);
+      return;
+    }
+    if (!token) {
+      try {
+        localStorage.setItem(TOKEN_KEY, t);
+        setToken(t);
+      } catch {
+        setInfo("Hindi na-save ang password sa browser na ito. I-type ulit sa susunod.");
+      }
+      setTokenInput("");
+    }
+    setInfo(`Na-sync ang ${result.projects.length} project mula kay Claude.`);
+    setSyncing(false);
+    refresh();
+  }
+
+  function forgetToken() {
+    try {
+      localStorage.removeItem(TOKEN_KEY);
+    } catch {
+      /* wala */
+    }
+    setToken("");
+    setTokenInput("");
+    setInfo("Nabura na ang password sa phone na ito.");
+  }
+
   return (
     <div className="app">
       <header className="header">
@@ -93,7 +151,54 @@ export default function App() {
         + Bagong Project
       </button>
 
+      <button
+        className="ghost"
+        style={{ width: "100%", marginTop: 10 }}
+        onClick={() => setShowSync(!showSync)}
+      >
+        Sync mula kay Claude
+      </button>
+
       {error && <div className="error">{error}</div>}
+      {info && (
+        <div className="card">
+          <p className="muted" style={{ margin: 0 }}>
+            {info}
+          </p>
+        </div>
+      )}
+
+      {showSync && (
+        <div className="card">
+          <h2>Sync mula kay Claude</h2>
+          {token ? (
+            <p className="muted">Naka-save na ang password sa phone na ito.</p>
+          ) : (
+            <>
+              <p className="muted">
+                I-type ang APP_TOKEN. Isang beses lang ito, at sa phone mo lang ito mase-save.
+              </p>
+              <input
+                type="password"
+                autoComplete="off"
+                placeholder="APP_TOKEN"
+                value={tokenInput}
+                onChange={(e) => setTokenInput(e.target.value)}
+              />
+            </>
+          )}
+          <div className="row">
+            <button className="primary" onClick={doSync} disabled={syncing}>
+              {syncing ? "Sini-sync..." : token ? "Sync ngayon" : "I-save at Sync"}
+            </button>
+            {token && (
+              <button className="ghost" onClick={forgetToken}>
+                Burahin ang password
+              </button>
+            )}
+          </div>
+        </div>
+      )}
 
       {showForm && (
         <div className="card">
@@ -152,8 +257,11 @@ export default function App() {
           projects.map((p) => (
             <div className="card" key={p.id}>
               <strong>{p.title}</strong>
+              {p.source === "claude" && (
+                <p className="muted">Galing kay Claude (template, hindi AI)</p>
+              )}
               {p.description && <p className="muted">{p.description}</p>}
-              {p.scenes && (
+              {p.scenes && p.scenes.length > 0 && (
                 <>
                   <p className="muted">
                     {p.format} · {p.durationSec}s · {p.mood} · {p.scenes.length} eksena
