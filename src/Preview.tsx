@@ -8,6 +8,7 @@ type Props = {
   images: ProjectImage[];
   format: string;
   onClose: () => void;
+  onSaveCaptions?: (map: Record<string, string>) => void;
 };
 
 type Result = { url: string; size: number; name: string };
@@ -20,7 +21,7 @@ const selectStyle = {
   padding: "6px 8px",
 } as const;
 
-export default function Preview({ images, format, onClose }: Props) {
+export default function Preview({ images, format, onClose, onSaveCaptions }: Props) {
   const size = formatSize(format);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const barRef = useRef<HTMLDivElement>(null);
@@ -37,10 +38,12 @@ export default function Preview({ images, format, onClose }: Props) {
   const [progress, setProgress] = useState(0);
   const [exportError, setExportError] = useState("");
   const [result, setResult] = useState<Result | null>(null);
+  const [captions, setCaptions] = useState<Record<string, string>>({});
   const perMs = secPer * 1000;
   const total = images.length * perMs;
   const exportOk = canExport();
   const maxW = format === "16:9" ? 560 : 360;
+  const imagesKey = images.map((i) => i.id).join(",");
 
   function draw(t: number) {
     const canvas = canvasRef.current;
@@ -64,6 +67,7 @@ export default function Preview({ images, format, onClose }: Props) {
     const made: ImageBitmap[] = [];
     setReady(false);
     setError("");
+    setCaptions(Object.fromEntries(images.map((i) => [i.id, i.caption ?? ""])));
     (async () => {
       try {
         for (const img of images) {
@@ -76,6 +80,7 @@ export default function Preview({ images, format, onClose }: Props) {
         clipsRef.current = made.map((bitmap, i) => ({
           bitmap,
           effect: EFFECTS[i % EFFECTS.length],
+          text: images[i].caption ?? "",
         }));
         setReady(true);
       } catch {
@@ -87,7 +92,7 @@ export default function Preview({ images, format, onClose }: Props) {
       clipsRef.current = [];
       made.forEach((b) => b.close());
     };
-  }, [images]);
+  }, [imagesKey]);
 
   useEffect(() => {
     return () => {
@@ -144,6 +149,13 @@ export default function Preview({ images, format, onClose }: Props) {
     setPlaying(false);
     setMode(value);
     clearResult();
+  }
+
+  function changeCaption(index: number, id: string, value: string) {
+    setCaptions((prev) => ({ ...prev, [id]: value }));
+    if (clipsRef.current[index]) clipsRef.current[index].text = value;
+    clearResult();
+    if (!playing) draw(elapsedRef.current);
   }
 
   async function doExport() {
@@ -219,7 +231,7 @@ export default function Preview({ images, format, onClose }: Props) {
         {error
           ? error
           : ready
-          ? "Photo animation preview (hindi AI video). Wala pang tunog at text."
+          ? "Photo animation preview (hindi AI video). Wala pang tunog."
           : "Inihahanda ang mga larawan..."}
       </p>
       <div className="row" style={{ justifyContent: "center", flexWrap: "wrap" }}>
@@ -253,6 +265,21 @@ export default function Preview({ images, format, onClose }: Props) {
         <button className="ghost small" onClick={onClose} disabled={exporting}>
           ✕ Isara
         </button>
+      </div>
+
+      <div style={{ marginTop: 12 }}>
+        <p className="muted">Teksto sa bawat larawan (opsyonal)</p>
+        {images.map((img, i) => (
+          <input
+            key={img.id}
+            placeholder={`Teksto para sa larawan ${i + 1}`}
+            maxLength={100}
+            value={captions[img.id] ?? ""}
+            disabled={exporting}
+            onChange={(e) => changeCaption(i, img.id, e.target.value)}
+            onBlur={() => onSaveCaptions?.(captions)}
+          />
+        ))}
       </div>
 
       <div style={{ marginTop: 12, textAlign: "center" }}>
