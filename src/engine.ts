@@ -3,7 +3,7 @@ export type FitMode = "fill" | "fit";
 
 export const EFFECTS: Effect[] = ["zoom-in", "pan-left", "pan-right", "zoom-out", "tilt-up"];
 
-export type Clip = { bitmap: ImageBitmap; effect: Effect };
+export type Clip = { bitmap: ImageBitmap; effect: Effect; text?: string };
 
 export const FADE_MS = 600;
 const ZOOM = 1.15;
@@ -18,6 +18,60 @@ export function exportSize(format: string): { width: number; height: number } {
   if (format === "16:9") return { width: 1280, height: 720 };
   if (format === "1:1") return { width: 720, height: 720 };
   return { width: 720, height: 1280 };
+}
+
+function wrapLines(ctx: CanvasRenderingContext2D, text: string, maxWidth: number): string[] {
+  const words = text.replace(/\s+/g, " ").trim().split(" ");
+  const lines: string[] = [];
+  let line = "";
+  for (const w of words) {
+    const test = line ? `${line} ${w}` : w;
+    if (line && ctx.measureText(test).width > maxWidth) {
+      lines.push(line);
+      line = w;
+    } else {
+      line = test;
+    }
+  }
+  if (line) lines.push(line);
+  return lines.slice(0, 4);
+}
+
+function drawCaption(
+  ctx: CanvasRenderingContext2D,
+  W: number,
+  H: number,
+  text: string,
+  alpha: number
+) {
+  const t = text.trim();
+  if (!t) return;
+  const size = Math.round(Math.min(W, H) * 0.07);
+  ctx.save();
+  ctx.globalAlpha = alpha;
+  ctx.font = `700 ${size}px system-ui, -apple-system, "Segoe UI", Roboto, sans-serif`;
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  const lines = wrapLines(ctx, t, W * 0.86);
+  const lh = Math.round(size * 1.25);
+  const boxH = lines.length * lh + size * 0.6;
+  const widest = Math.max(...lines.map((l) => ctx.measureText(l).width));
+  const boxW = Math.min(W * 0.94, widest + size * 1.2);
+  const left = (W - boxW) / 2;
+  const top = H * 0.9 - boxH;
+  ctx.fillStyle = "rgba(0,0,0,0.55)";
+  ctx.beginPath();
+  if (typeof ctx.roundRect === "function") {
+    ctx.roundRect(left, top, boxW, boxH, size * 0.35);
+  } else {
+    ctx.rect(left, top, boxW, boxH);
+  }
+  ctx.fill();
+  ctx.fillStyle = "#fff";
+  lines.forEach((l, i) => {
+    ctx.fillText(l, W / 2, top + size * 0.3 + lh * i + lh / 2);
+  });
+  ctx.restore();
 }
 
 function drawClip(
@@ -66,6 +120,7 @@ function drawClip(
   ctx.globalAlpha = alpha;
   ctx.drawImage(clip.bitmap, x, y, dw, dh);
   ctx.globalAlpha = 1;
+  if (clip.text) drawCaption(ctx, W, H, clip.text, alpha);
 }
 
 export function renderFrame(
