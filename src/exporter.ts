@@ -1,11 +1,12 @@
 import type { Clip, FitMode } from "./engine";
 import { renderFrame } from "./engine";
 
-const MIME_CANDIDATES = ["video/webm;codecs=vp9", "video/webm;codecs=vp8", "video/webm"];
+const VIDEO_ONLY = ["video/webm;codecs=vp9", "video/webm;codecs=vp8", "video/webm"];
+const WITH_AUDIO = ["video/webm;codecs=vp9,opus", "video/webm;codecs=vp8,opus", "video/webm;codecs=opus"];
 
-export function pickMime(): string | null {
+function pick(list: string[]): string | null {
   if (typeof MediaRecorder === "undefined") return null;
-  for (const m of MIME_CANDIDATES) {
+  for (const m of list) {
     try {
       if (MediaRecorder.isTypeSupported(m)) return m;
     } catch {
@@ -15,11 +16,20 @@ export function pickMime(): string | null {
   return null;
 }
 
+export function pickMime(withAudio = false): string | null {
+  return pick(withAudio ? WITH_AUDIO : VIDEO_ONLY);
+}
+
 export function canExport(): boolean {
   return (
     pickMime() !== null && typeof HTMLCanvasElement.prototype.captureStream === "function"
   );
 }
+
+export type ExportAudio = {
+  voice?: { blob: Blob; volume: number };
+  music?: { blob: Blob; volume: number };
+};
 
 type Options = {
   clips: Clip[];
@@ -27,38 +37,79 @@ type Options = {
   height: number;
   perMs: number;
   mode: FitMode;
+  audio?: ExportAudio;
   onProgress: (percent: number) => void;
   signal?: AbortSignal;
 };
 
-export function exportWebM(o: Options): Promise<Blob> {
-  return new Promise((resolve, reject) => {
-    const mime = pickMime();
-    if (!mime || typeof HTMLCanvasElement.prototype.captureStream !== "function") {
-      reject(new Error("Hindi suportado ng browser na ito ang pag-export ng WebM."));
-      return;
+async function decode(ctx: AudioContext, blob: Blob): Promise<AudioBuffer> {
+  const data = await blob.arrayBuffer();
+  return await ctx.decodeAudioData(data);
+}
+
+export async function exportWebM(o: Options): Promise<Blob> {
+  const hasAudio = !!(o.audio?.voice || o.audio?.music);
+  const mime = pickMime(hasAudio);
+  if (!mime || typeof HTMLCanvasElement.prototype.captureStream !== "function") {
+    throw new Error(
+      hasAudio
+        ? "Hindi suportado ng browser na ito ang pag-export ng WebM na may tunog."
+        : "Hindi suportado ng browser na ito ang pag-export ng WebM."
+    );
+  }
+  if (o.clips.length === 0) throw new Error("Walang larawan na ie-export.");
+
+  const total = o.clips.length * o.perMs;
+  let audioCtx: AudioContext | null = null;
+  let dest: MediaStreamAudioDestinationNode | null = null;
+  let voiceBuf: AudioBuffer | null = null;
+  let musicBuf: AudioBuffer | null = null;
+
+  if (hasAudio) {
+    const Ctor: typeof AudioContext | undefined =
+      window.AudioContext || (window as any).webkitAudioContext;
+    if (!Ctor) throw new Error("Walang audio engine ang browser na ito.");
+    audioCtx = new Ctor();
+    try {
+      await audioCtx.resume();
+      if (o.audio?.voice) voiceBuf = await decode(audioCtx, o.audio.voice.blob);
+      if (o.audio?.music) musicBuf = await decode(audioCtx, o.audio.music.blob);
+      dest = audioCtx.createMediaStreamDestination();
+    } catch {
+      await audioCtx.close().catch(() => {});
+      throw new Error("Hindi ma-decode ang audio file. Subukan ang MP3 o M4A.");
     }
-    if (o.clips.length === 0) {
-      reject(new Error("Walang larawan na ie-export."));
-      return;
-    }
+  }
+
+  return new Promise<Blob>((resolve, reject) => {
+    const closeAudio = () => {
+      if (audioCtx) audioCtx.close().catch(() => {});
+    };
     const canvas = document.createElement("canvas");
     canvas.width = o.width;
     canvas.height = o.height;
     const ctx = canvas.getContext("2d");
     if (!ctx) {
+      closeAudio();
       reject(new Error("Hindi magamit ang canvas sa browser na ito."));
       return;
     }
-    const total = o.clips.length * o.perMs;
     renderFrame(ctx, o.width, o.height, o.clips, o.perMs, 0, o.mode);
 
-    const stream = canvas.captureStream(30);
+    const videoStream = canvas.captureStream(30);
+    const stream = dest
+      ? new MediaStream([...videoStream.getVideoTracks(), ...dest.stream.getAudioTracks()])
+      : videoStream;
     let recorder: MediaRecorder;
     try {
-      recorder = new MediaRecorder(stream, { mimeType: mime, videoBitsPerSecond: 3_000_000 });
+      recorder = new MediaRecorder(stream, {
+        mimeType: mime,
+        videoBitsPerSecond: 3_000_000,
+        audioBitsPerSecond: 128_000,
+      });
     } catch {
       stream.getTracks().forEach((t) => t.stop());
+      closeAudio();
       reject(new Error("Hindi masimulan ang recorder sa device na ito."));
       return;
     }
@@ -74,6 +125,8 @@ export function exportWebM(o: Options): Promise<Blob> {
     };
     recorder.onstop = () => {
       stream.getTracks().forEach((t) => t.stop());
+      videoStream.getTracks().forEach((t) => t.stop());
+      closeAudio();
       if (aborted) {
         reject(new Error("aborted"));
         return;
@@ -92,8 +145,31 @@ export function exportWebM(o: Options): Promise<Blob> {
 
     recorder.start(250);
     const startAt = performance.now();
-    let lastPct = -1;
 
+    if (audioCtx && dest) {
+      const ac = audioCtx;
+      const out = dest;
+      const t0 = ac.currentTime + 0.05;
+      const endT = t0 + total / 1000;
+      const add = (buf: AudioBuffer | null, volume: number, loop: boolean) => {
+        if (!buf) return;
+        const src = ac.createBufferSource();
+        src.buffer = buf;
+        src.loop = loop;
+        const gain = ac.createGain();
+        gain.gain.setValueAtTime(volume, t0);
+        gain.gain.setValueAtTime(volume, Math.max(t0, endT - 0.8));
+        gain.gain.linearRampToValueAtTime(0, endT);
+        src.connect(gain);
+        gain.connect(out);
+        src.start(t0);
+        src.stop(endT + 0.1);
+      };
+      add(voiceBuf, o.audio?.voice?.volume ?? 1, false);
+      add(musicBuf, o.audio?.music?.volume ?? 0.35, true);
+    }
+
+    let lastPct = -1;
     const tick = (now: number) => {
       if (o.signal?.aborted) {
         aborted = true;
@@ -106,7 +182,7 @@ export function exportWebM(o: Options): Promise<Blob> {
         o.onProgress(100);
         setTimeout(() => {
           if (recorder.state !== "inactive") recorder.stop();
-        }, 300);
+        }, 400);
         return;
       }
       renderFrame(ctx, o.width, o.height, o.clips, o.perMs, el, o.mode);
