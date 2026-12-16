@@ -67,6 +67,17 @@ export default function ProjectCard({ project, onSave, onRemove, onError }: Prop
     }
   }
 
+  async function saveCaptions(map: Record<string, string>) {
+    try {
+      await onSave({
+        ...project,
+        images: images.map((i) => ({ ...i, caption: (map[i.id] ?? i.caption ?? "").trim() })),
+      });
+    } catch {
+      onError("Hindi na-save ang teksto.");
+    }
+  }
+
   return (
     <div className="card">
       <strong>{project.title}</strong>
@@ -151,6 +162,7 @@ export default function ProjectCard({ project, onSave, onRemove, onError }: Prop
           images={images}
           format={project.format ?? "9:16"}
           onClose={() => setShowPreview(false)}
+          onSaveCaptions={saveCaptions}
         />
       )}
 
