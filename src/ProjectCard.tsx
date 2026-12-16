@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import type { ChangeEvent } from "react";
-import type { ProjectImage, StudioProject } from "./images";
+import type { ProjectAudio, ProjectImage, StudioProject } from "./images";
 import { MAX_IMAGES, prepareImage } from "./images";
 import Preview from "./Preview";
 
@@ -75,6 +75,14 @@ export default function ProjectCard({ project, onSave, onRemove, onError }: Prop
       });
     } catch {
       onError("Hindi na-save ang teksto.");
+    }
+  }
+
+  async function saveAudio(a: ProjectAudio) {
+    try {
+      await onSave({ ...project, audio: a });
+    } catch {
+      onError("Hindi na-save ang audio sa phone.");
     }
   }
 
@@ -161,8 +169,10 @@ export default function ProjectCard({ project, onSave, onRemove, onError }: Prop
         <Preview
           images={images}
           format={project.format ?? "9:16"}
+          audio={project.audio}
           onClose={() => setShowPreview(false)}
           onSaveCaptions={saveCaptions}
+          onSaveAudio={saveAudio}
         />
       )}
 
