@@ -9,7 +9,25 @@ export type ProjectImage = {
   caption?: string;
 };
 
-export type StudioProject = SyncedProject & { images?: ProjectImage[] };
+export type AudioTrack = {
+  name: string;
+  blob: Blob;
+  durationSec: number;
+};
+
+export type ProjectAudio = {
+  voice?: AudioTrack;
+  music?: AudioTrack;
+  voiceVol: number;
+  musicVol: number;
+};
+
+export const DEFAULT_AUDIO: ProjectAudio = { voiceVol: 1, musicVol: 0.35 };
+
+export type StudioProject = SyncedProject & {
+  images?: ProjectImage[];
+  audio?: ProjectAudio;
+};
 
 export const MAX_IMAGES = 20;
 const MAX_SIDE = 1280;
