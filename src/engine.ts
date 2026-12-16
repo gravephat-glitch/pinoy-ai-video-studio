@@ -120,7 +120,6 @@ function drawClip(
   ctx.globalAlpha = alpha;
   ctx.drawImage(clip.bitmap, x, y, dw, dh);
   ctx.globalAlpha = 1;
-  if (clip.text) drawCaption(ctx, W, H, clip.text, alpha);
 }
 
 export function renderFrame(
@@ -144,8 +143,16 @@ export function renderFrame(
   const eff = local + (i > 0 ? FADE_MS : 0);
   drawClip(ctx, W, H, clips[i], eff / span, 1, mode);
   const fadeStart = perClipMs - FADE_MS;
+  let nextAlpha = 0;
   if (i < n - 1 && local > fadeStart) {
     const f = local - fadeStart;
-    drawClip(ctx, W, H, clips[i + 1], f / span, f / FADE_MS, mode);
+    nextAlpha = f / FADE_MS;
+    drawClip(ctx, W, H, clips[i + 1], f / span, nextAlpha, mode);
+  }
+  const current = clips[i].text;
+  if (current) drawCaption(ctx, W, H, current, 1 - nextAlpha);
+  if (i < n - 1 && nextAlpha > 0) {
+    const upcoming = clips[i + 1].text;
+    if (upcoming) drawCaption(ctx, W, H, upcoming, nextAlpha);
   }
 }
