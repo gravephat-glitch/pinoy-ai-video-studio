@@ -1,17 +1,23 @@
 import { useEffect, useRef, useState } from "react";
-import type { ProjectImage } from "./images";
+import type { ChangeEvent } from "react";
+import type { ProjectAudio, ProjectImage } from "./images";
+import { DEFAULT_AUDIO } from "./images";
 import type { Clip, FitMode } from "./engine";
 import { EFFECTS, exportSize, formatSize, renderFrame } from "./engine";
 import { canExport, exportWebM } from "./exporter";
+import { prepareAudio } from "./audio";
 
 type Props = {
   images: ProjectImage[];
   format: string;
+  audio?: ProjectAudio;
   onClose: () => void;
   onSaveCaptions?: (map: Record<string, string>) => void;
+  onSaveAudio?: (a: ProjectAudio) => void;
 };
 
-type Result = { url: string; size: number; name: string };
+type Result = { url: string; size: number; name: string; withAudio: boolean };
+type Kind = "voice" | "music";
 
 const selectStyle = {
   background: "#050b18",
@@ -21,7 +27,14 @@ const selectStyle = {
   padding: "6px 8px",
 } as const;
 
-export default function Preview({ images, format, onClose, onSaveCaptions }: Props) {
+export default function Preview({
+  images,
+  format,
+  audio: initialAudio,
+  onClose,
+  onSaveCaptions,
+  onSaveAudio,
+}: Props) {
   const size = formatSize(format);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const barRef = useRef<HTMLDivElement>(null);
@@ -29,6 +42,10 @@ export default function Preview({ images, format, onClose, onSaveCaptions }: Pro
   const elapsedRef = useRef(0);
   const abortRef = useRef<AbortController | null>(null);
   const resultRef = useRef<Result | null>(null);
+  const voiceElRef = useRef<HTMLAudioElement | null>(null);
+  const musicElRef = useRef<HTMLAudioElement | null>(null);
+  const voiceInputRef = useRef<HTMLInputElement>(null);
+  const musicInputRef = useRef<HTMLInputElement>(null);
   const [ready, setReady] = useState(false);
   const [error, setError] = useState("");
   const [playing, setPlaying] = useState(false);
@@ -39,11 +56,15 @@ export default function Preview({ images, format, onClose, onSaveCaptions }: Pro
   const [exportError, setExportError] = useState("");
   const [result, setResult] = useState<Result | null>(null);
   const [captions, setCaptions] = useState<Record<string, string>>({});
+  const [audio, setAudio] = useState<ProjectAudio>(initialAudio ?? DEFAULT_AUDIO);
+  const [audioError, setAudioError] = useState("");
   const perMs = secPer * 1000;
   const total = images.length * perMs;
   const exportOk = canExport();
   const maxW = format === "16:9" ? 560 : 360;
   const imagesKey = images.map((i) => i.id).join(",");
+  const voiceBlob = audio.voice?.blob;
+  const musicBlob = audio.music?.blob;
 
   function draw(t: number) {
     const canvas = canvasRef.current;
@@ -102,11 +123,69 @@ export default function Preview({ images, format, onClose, onSaveCaptions }: Pro
   }, []);
 
   useEffect(() => {
+    if (!voiceBlob) {
+      voiceElRef.current = null;
+      return;
+    }
+    const url = URL.createObjectURL(voiceBlob);
+    const el = new Audio(url);
+    el.preload = "auto";
+    voiceElRef.current = el;
+    return () => {
+      el.pause();
+      URL.revokeObjectURL(url);
+      if (voiceElRef.current === el) voiceElRef.current = null;
+    };
+  }, [voiceBlob]);
+
+  useEffect(() => {
+    if (!musicBlob) {
+      musicElRef.current = null;
+      return;
+    }
+    const url = URL.createObjectURL(musicBlob);
+    const el = new Audio(url);
+    el.preload = "auto";
+    el.loop = true;
+    musicElRef.current = el;
+    return () => {
+      el.pause();
+      URL.revokeObjectURL(url);
+      if (musicElRef.current === el) musicElRef.current = null;
+    };
+  }, [musicBlob]);
+
+  useEffect(() => {
+    if (voiceElRef.current) voiceElRef.current.volume = audio.voiceVol;
+    if (musicElRef.current) musicElRef.current.volume = audio.musicVol;
+  }, [audio.voiceVol, audio.musicVol, voiceBlob, musicBlob]);
+
+  useEffect(() => {
     if (ready) draw(elapsedRef.current);
   }, [ready, secPer, mode]);
 
   useEffect(() => {
     if (!playing || !ready) return;
+    const startSec = elapsedRef.current / 1000;
+    const v = voiceElRef.current;
+    const m = musicElRef.current;
+    if (v) {
+      try {
+        v.currentTime = startSec;
+      } catch {
+        /* wala */
+      }
+      v.play().catch(() => {});
+    }
+    if (m) {
+      try {
+        const d = m.duration;
+        m.currentTime = isFinite(d) && d > 0 ? startSec % d : 0;
+      } catch {
+        /* wala */
+      }
+      m.play().catch(() => {});
+    }
     const startAt = performance.now() - elapsedRef.current;
     let raf = 0;
     const tick = (now: number) => {
@@ -122,7 +201,11 @@ export default function Preview({ images, format, onClose, onSaveCaptions }: Pro
       raf = requestAnimationFrame(tick);
     };
     raf = requestAnimationFrame(tick);
-    return () => cancelAnimationFrame(raf);
+    return () => {
+      cancelAnimationFrame(raf);
+      v?.pause();
+      m?.pause();
+    };
   }, [playing, ready, perMs, mode]);
 
   function toggle() {
@@ -158,6 +241,40 @@ export default function Preview({ images, format, onClose, onSaveCaptions }: Pro
     if (!playing) draw(elapsedRef.current);
   }
 
+  async function pickAudio(kind: Kind, e: ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    setAudioError("");
+    try {
+      const track = await prepareAudio(file);
+      const next: ProjectAudio =
+        kind === "voice" ? { ...audio, voice: track } : { ...audio, music: track };
+      setPlaying(false);
+      setAudio(next);
+      clearResult();
+      onSaveAudio?.(next);
+    } catch (err) {
+      setAudioError(err instanceof Error ? err.message : "Hindi nagamit ang audio file.");
+    }
+  }
+
+  function removeAudio(kind: Kind) {
+    const next: ProjectAudio =
+      kind === "voice" ? { ...audio, voice: undefined } : { ...audio, music: undefined };
+    setPlaying(false);
+    setAudio(next);
+    clearResult();
+    onSaveAudio?.(next);
+  }
+
+  function changeVolume(kind: Kind, value: number) {
+    setAudio((prev) =>
+      kind === "voice" ? { ...prev, voiceVol: value } : { ...prev, musicVol: value }
+    );
+    clearResult();
+  }
+
   async function doExport() {
     if (!ready || exporting) return;
     setPlaying(false);
@@ -167,6 +284,7 @@ export default function Preview({ images, format, onClose, onSaveCaptions }: Pro
     setProgress(0);
     const ctrl = new AbortController();
     abortRef.current = ctrl;
+    const withAudio = !!(audio.voice || audio.music);
     try {
       const dim = exportSize(format);
       const blob = await exportWebM({
@@ -175,6 +293,10 @@ export default function Preview({ images, format, onClose, onSaveCaptions }: Pro
         height: dim.height,
         perMs,
         mode,
+        audio: {
+          voice: audio.voice ? { blob: audio.voice.blob, volume: audio.voiceVol } : undefined,
+          music: audio.music ? { blob: audio.music.blob, volume: audio.musicVol } : undefined,
+        },
         onProgress: setProgress,
         signal: ctrl.signal,
       });
@@ -182,6 +304,7 @@ export default function Preview({ images, format, onClose, onSaveCaptions }: Pro
         url: URL.createObjectURL(blob),
         size: blob.size,
         name: `pinoy-video-${Date.now()}.webm`,
+        withAudio,
       };
       resultRef.current = r;
       setResult(r);
@@ -196,6 +319,8 @@ export default function Preview({ images, format, onClose, onSaveCaptions }: Pro
     abortRef.current = null;
     setExporting(false);
   }
+
+  const voiceTooLong = !!audio.voice && audio.voice.durationSec > total / 1000 + 0.5;
 
   return (
     <div style={{ marginTop: 12, paddingTop: 12, borderTop: "1px solid #16284f" }}>
@@ -231,7 +356,7 @@ export default function Preview({ images, format, onClose, onSaveCaptions }: Pro
         {error
           ? error
           : ready
-          ? "Photo animation preview (hindi AI video). Wala pang tunog."
+          ? `Photo animation preview (hindi AI video). Haba: ${Math.round(total / 1000)}s.`
           : "Inihahanda ang mga larawan..."}
       </p>
       <div className="row" style={{ justifyContent: "center", flexWrap: "wrap" }}>
@@ -282,6 +407,77 @@ export default function Preview({ images, format, onClose, onSaveCaptions }: Pro
         ))}
       </div>
 
+      <div style={{ marginTop: 12 }}>
+        <p className="muted">Tunog (opsyonal). Mag-upload ng sarili mong audio file.</p>
+        {(["voice", "music"] as const).map((kind) => {
+          const track = audio[kind];
+          const label = kind === "voice" ? "Voiceover" : "Background music";
+          const vol = kind === "voice" ? audio.voiceVol : audio.musicVol;
+          const inputRef = kind === "voice" ? voiceInputRef : musicInputRef;
+          return (
+            <div key={kind} style={{ marginBottom: 12 }}>
+              <p className="muted" style={{ margin: "4px 0" }}>
+                {label}: {track ? `${track.name} (${track.durationSec}s)` : "wala"}
+              </p>
+              <input
+                ref={inputRef}
+                type="file"
+                accept="audio/*"
+                style={{ display: "none" }}
+                onChange={(e) => pickAudio(kind, e)}
+              />
+              <button
+                className="ghost small"
+                disabled={exporting}
+                onClick={() => inputRef.current?.click()}
+                style={{ marginRight: 8 }}
+              >
+                {track ? "Palitan" : "+ Pumili ng audio"}
+              </button>
+              {track && (
+                <button
+                  className="ghost small"
+                  disabled={exporting}
+                  onClick={() => removeAudio(kind)}
+                >
+                  ✕ Alisin
+                </button>
+              )}
+              {track && (
+                <div style={{ marginTop: 6 }}>
+                  <label className="muted">Lakas: {Math.round(vol * 100)}%</label>
+                  <input
+                    type="range"
+                    min={0}
+                    max={1}
+                    step={0.05}
+                    value={vol}
+                    disabled={exporting}
+                    onChange={(e) => changeVolume(kind, Number(e.target.value))}
+                    onPointerUp={() => onSaveAudio?.(audio)}
+                    onKeyUp={() => onSaveAudio?.(audio)}
+                    style={{ padding: 0, border: "none", background: "transparent" }}
+                  />
+                </div>
+              )}
+            </div>
+          );
+        })}
+        {voiceTooLong && (
+          <p className="muted">
+            Mas mahaba ang voiceover ({audio.voice?.durationSec}s) kaysa sa video (
+            {Math.round(total / 1000)}s). Puputulin ito sa dulo. Dagdagan ang segundo bawat
+            larawan o magdagdag ng larawan.
+          </p>
+        )}
+        {audio.music && (
+          <p className="muted">
+            Uulit-ulitin ang music hanggang matapos ang video, at hihina ito sa dulo.
+          </p>
+        )}
+        {audioError && <div className="error">{audioError}</div>}
+      </div>
+
       <div style={{ marginTop: 12, textAlign: "center" }}>
         {exportOk ? (
           exporting ? (
@@ -322,7 +518,8 @@ export default function Preview({ images, format, onClose, onSaveCaptions }: Pro
             }}
           />
           <p className="muted" style={{ textAlign: "center" }}>
-            WebM · {(result.size / 1048576).toFixed(1)} MB · walang tunog pa
+            WebM · {(result.size / 1048576).toFixed(1)} MB ·{" "}
+            {result.withAudio ? "may tunog" : "walang tunog"}
           </p>
           <div style={{ textAlign: "center" }}>
             <a
