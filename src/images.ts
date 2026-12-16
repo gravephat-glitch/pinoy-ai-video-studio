@@ -6,6 +6,7 @@ export type ProjectImage = {
   blob: Blob;
   width: number;
   height: number;
+  caption?: string;
 };
 
 export type StudioProject = SyncedProject & { images?: ProjectImage[] };
