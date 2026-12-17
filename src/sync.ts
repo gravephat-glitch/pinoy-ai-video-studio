@@ -9,6 +9,8 @@ export type SyncedProject = Project & {
   source?: string;
 };
 
+const TOKEN_KEY = "pinoy_app_token";
+
 function str(v: unknown, max: number): string {
   return typeof v === "string" ? v.slice(0, max) : "";
 }
@@ -49,6 +51,34 @@ export function toProject(raw: any): SyncedProject | null {
   };
 }
 
+export async function reportStatus(
+  token: string,
+  id: string,
+  status: "received_by_app" | "exported",
+  extra?: { sizeBytes?: number; withAudio?: boolean }
+): Promise<void> {
+  try {
+    await fetch("/api/projects/status", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ id, status, ...extra }),
+    });
+  } catch {
+    /* hindi mahalaga kung hindi naiulat */
+  }
+}
+
+export function reportExport(id: string, sizeBytes: number, withAudio: boolean): void {
+  let token = "";
+  try {
+    token = localStorage.getItem(TOKEN_KEY) ?? "";
+  } catch {
+    token = "";
+  }
+  if (!token) return;
+  void reportStatus(token, id, "exported", { sizeBytes: Math.round(sizeBytes), withAudio });
+}
+
 export async function fetchProjects(
   token: string
 ): Promise<{ ok: true; projects: SyncedProject[] } | { ok: false; message: string }> {
@@ -65,6 +95,11 @@ export async function fetchProjects(
     const projects = list
       .map(toProject)
       .filter((p: SyncedProject | null): p is SyncedProject => p !== null);
+    for (const raw of list) {
+      if (raw && raw.status === "waiting_for_app" && typeof raw.id === "string") {
+        void reportStatus(token, raw.id, "received_by_app");
+      }
+    }
     return { ok: true, projects };
   } catch {
     return { ok: false, message: "Walang koneksyon o hindi naabot ang server." };
