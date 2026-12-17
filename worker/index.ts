@@ -1,29 +1,37 @@
 import { createMcpHandler } from "agents/mcp/server";
 import { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
+import * as T from "./tools";
 import { generateStoryboard } from "../src/planner";
-
-interface KvLike {
-  get(key: string): Promise<string | null>;
-  put(key: string, value: string, options?: { expirationTtl?: number }): Promise<void>;
-  list(options: { prefix?: string; limit?: number }): Promise<{ keys: { name: string }[] }>;
-}
 
 interface Env {
   MCP_TOKEN?: string;
   APP_TOKEN?: string;
   ASSETS: { fetch(request: Request): Promise<Response> };
-  JOBS: KvLike;
+  JOBS: T.KvLike;
 }
 
-const TEMPLATES = [
-  { id: "vlog-30", name: "Vlog 30 segundo", durationSec: 30, format: "9:16" },
-  { id: "promo-15", name: "Promo 15 segundo", durationSec: 15, format: "9:16" },
-  { id: "story-60", name: "Kwento 60 segundo", durationSec: 60, format: "16:9" },
-];
+const idSchema = z.string().min(1).max(64);
+const moodSchema = z.enum(T.MOODS);
+const formatSchema = z.enum(T.FORMATS);
+const ideaSchema = z.string().min(1).max(500);
+const durationSchema = z.number().int().min(10).max(120);
 
-const MOODS = ["Masaya", "Dramatiko", "Cinematic", "Informative"] as const;
-const THIRTY_DAYS = 60 * 60 * 24 * 30;
+const sceneSchema = z.object({
+  title: z.string().min(1).max(100),
+  description: z.string().min(1).max(600),
+  camera: z.string().min(1).max(100),
+  overlay: z.string().max(200).optional(),
+  transition: z.string().min(1).max(100),
+  seconds: z.number().min(1).max(60).optional(),
+});
+
+const statusBody = z.object({
+  id: idSchema,
+  status: z.enum(["received_by_app", "exported"]),
+  sizeBytes: z.number().int().min(0).max(2_000_000_000).optional(),
+  withAudio: z.boolean().optional(),
+});
 
 function json(data: unknown, status = 200, headers: Record<string, string> = {}) {
   return new Response(JSON.stringify(data), {
@@ -34,6 +42,17 @@ function json(data: unknown, status = 200, headers: Record<string, string> = {})
 
 function ok(data: unknown) {
   return { content: [{ type: "text" as const, text: JSON.stringify(data) }] };
+}
+
+function err(message: string) {
+  return {
+    content: [{ type: "text" as const, text: JSON.stringify({ error: message }) }],
+    isError: true,
+  };
+}
+
+function fromResult(r: T.Result<unknown>) {
+  return r.ok ? ok(r.data) : err(r.error);
 }
 
 function safeEqual(a: string, b: string): boolean {
@@ -53,26 +72,47 @@ function bearerOk(request: Request, expected: string): boolean {
 }
 
 function createServer(env: Env) {
-  const server = new McpServer({ name: "pinoy-ai-video-studio", version: "0.3.0" });
+  const server = new McpServer({ name: "pinoy-ai-video-studio", version: "0.4.0" });
 
   server.registerTool(
     "list_video_templates",
     { description: "Ilista ang mga available na video template (libreng template, hindi AI)." },
-    async () => ok({ templates: TEMPLATES })
+    async () => ok({ templates: T.TEMPLATES })
+  );
+
+  server.registerTool(
+    "generate_video_script",
+    {
+      description:
+        "Gumawa ng template na script (narration bawat eksena) mula sa ideya. Template lang ito, hindi AI. Pwedeng isulat ni Claude ang mas magandang bersyon at i-save gamit ang update_video_project.",
+      inputSchema: { idea: ideaSchema, durationSec: durationSchema, mood: moodSchema },
+    },
+    async (a) => ok(T.scriptTemplate(a))
   );
 
   server.registerTool(
     "create_storyboard",
     {
       description: "Gumawa ng template storyboard mula sa ideya. Hindi ito AI-generated na video.",
-      inputSchema: {
-        idea: z.string().min(1).max(500),
-        durationSec: z.number().int().min(10).max(120),
-        mood: z.enum(MOODS),
-      },
+      inputSchema: { idea: ideaSchema, durationSec: durationSchema, mood: moodSchema },
     },
     async ({ idea, durationSec, mood }) =>
       ok({ kind: "template_storyboard", scenes: generateStoryboard({ idea, durationSec, mood }) })
+  );
+
+  server.registerTool(
+    "create_scene_prompts",
+    {
+      description:
+        "Gumawa ng template na prompt ng larawan bawat eksena para sa image generator na pipiliin ng user. Hindi ito gumagawa ng larawan o video.",
+      inputSchema: {
+        idea: ideaSchema,
+        durationSec: durationSchema,
+        mood: moodSchema,
+        format: formatSchema,
+      },
+    },
+    async (a) => ok(T.scenePrompts(a))
   );
 
   server.registerTool(
@@ -82,48 +122,65 @@ function createServer(env: Env) {
         "Mag-save ng video project (job manifest) na may template storyboard. Walang video na ginagawa, hinihintay lang itong kunin ng app.",
       inputSchema: {
         title: z.string().min(1).max(100),
-        idea: z.string().min(1).max(500),
-        durationSec: z.number().int().min(10).max(120),
-        mood: z.enum(MOODS),
-        format: z.enum(["9:16", "16:9", "1:1"]),
+        idea: ideaSchema,
+        durationSec: durationSchema,
+        mood: moodSchema,
+        format: formatSchema,
       },
     },
-    async ({ title, idea, durationSec, mood, format }) => {
-      const id = crypto.randomUUID();
-      const manifest = {
-        id,
-        title,
-        idea,
-        durationSec,
-        mood,
-        format,
-        kind: "template_storyboard",
-        status: "waiting_for_app",
-        createdAt: Date.now(),
-        scenes: generateStoryboard({ idea, durationSec, mood }),
-      };
-      await env.JOBS.put(`project:${id}`, JSON.stringify(manifest), {
-        expirationTtl: THIRTY_DAYS,
-      });
-      return ok({ id, title, status: manifest.status, sceneCount: manifest.scenes.length });
-    }
+    async (a) => ok(await T.createProject(env.JOBS, a))
+  );
+
+  server.registerTool(
+    "update_video_project",
+    {
+      description:
+        "Palitan ang pamagat at/o mga eksena ng na-save na project (halimbawa ang mas magandang storyboard na isinulat ni Claude). Ibabalik ang status sa waiting_for_app para ma-sync ulit ng app.",
+      inputSchema: {
+        id: idSchema,
+        title: z.string().min(1).max(100).optional(),
+        scenes: z.array(sceneSchema).min(1).max(12).optional(),
+      },
+    },
+    async (a) => fromResult(await T.updateProject(env.JOBS, a))
   );
 
   server.registerTool(
     "list_video_projects",
-    { description: "Ilista ang mga na-save na video project (hanggang 20)." },
-    async () => {
-      const listed = await env.JOBS.list({ prefix: "project:", limit: 20 });
-      const items = await Promise.all(
-        listed.keys.map(async (k) => {
-          const raw = await env.JOBS.get(k.name);
-          if (!raw) return null;
-          const m = JSON.parse(raw);
-          return { id: m.id, title: m.title, status: m.status, createdAt: m.createdAt };
-        })
-      );
-      return ok({ projects: items.filter(Boolean) });
-    }
+    { description: "Ilista ang mga na-save na video project (hanggang 20) at ang status nila." },
+    async () => ok(await T.listProjects(env.JOBS))
+  );
+
+  server.registerTool(
+    "submit_video_job",
+    {
+      description:
+        "Mag-submit ng job para sa isang project. Ang photo_animation ay ginagawa ng app sa phone ng user (walang video na ginagawa sa server). Ang ai_video ay hindi available dahil walang GPU provider.",
+      inputSchema: {
+        projectId: idSchema,
+        kind: z.enum(["photo_animation", "ai_video"]),
+      },
+    },
+    async (a) => fromResult(await T.submitJob(env.JOBS, a))
+  );
+
+  server.registerTool(
+    "check_video_job_status",
+    {
+      description: "Tingnan ang status ng isang job (waiting_for_app, received_by_app o exported).",
+      inputSchema: { jobId: idSchema },
+    },
+    async ({ jobId }) => fromResult(await T.jobStatus(env.JOBS, jobId))
+  );
+
+  server.registerTool(
+    "get_video_export_status",
+    {
+      description:
+        "Tingnan kung na-export na ng app ang video ng isang project. Hindi ibinabalik ang video file dahil nasa phone lang ng user ito.",
+      inputSchema: { projectId: idSchema },
+    },
+    async ({ projectId }) => fromResult(await T.exportStatus(env.JOBS, projectId))
   );
 
   return server;
@@ -143,9 +200,11 @@ export default {
       return createMcpHandler(() => createServer(env))(request, env, ctx);
     }
 
-    if (url.pathname === "/api/projects") {
-      if (request.method !== "GET") {
-        return json({ error: "Method not allowed" }, 405, { Allow: "GET" });
+    if (url.pathname === "/api/projects" || url.pathname === "/api/projects/status") {
+      const isStatus = url.pathname === "/api/projects/status";
+      const method = isStatus ? "POST" : "GET";
+      if (request.method !== method) {
+        return json({ error: "Method not allowed" }, 405, { Allow: method });
       }
       if (!env.APP_TOKEN) {
         return json({ error: "Hindi pa naka-set up ang server." }, 503);
@@ -153,19 +212,23 @@ export default {
       if (!bearerOk(request, env.APP_TOKEN)) {
         return json({ error: "Unauthorized" }, 401, { "WWW-Authenticate": "Bearer" });
       }
-      const listed = await env.JOBS.list({ prefix: "project:", limit: 20 });
-      const rows = await Promise.all(
-        listed.keys.map(async (k) => {
-          const raw = await env.JOBS.get(k.name);
-          if (!raw) return null;
-          try {
-            return JSON.parse(raw);
-          } catch {
-            return null;
-          }
-        })
-      );
-      return json({ projects: rows.filter(Boolean) }, 200, { "Cache-Control": "no-store" });
+      if (!isStatus) {
+        const projects = await T.listManifests(env.JOBS);
+        return json({ projects }, 200, { "Cache-Control": "no-store" });
+      }
+      const text = await request.text();
+      if (text.length > 2048) return json({ error: "Masyadong malaki ang request." }, 413);
+      let body: unknown;
+      try {
+        body = JSON.parse(text);
+      } catch {
+        return json({ error: "Hindi valid na JSON." }, 400);
+      }
+      const parsed = statusBody.safeParse(body);
+      if (!parsed.success) return json({ error: "Maling laman ng request." }, 400);
+      const r = await T.applyStatusReport(env.JOBS, parsed.data);
+      if (!r.ok) return json({ error: "Hindi nahanap ang project." }, 404);
+      return json({ ok: true, status: r.data.status });
     }
 
     if (url.pathname.startsWith("/api/")) {
