@@ -4,19 +4,31 @@ import type { ProjectAudio, ProjectImage } from "./images";
 import { DEFAULT_AUDIO } from "./images";
 import type { Clip, FitMode } from "./engine";
 import { EFFECTS, exportSize, formatSize, renderFrame } from "./engine";
-import { canExport, exportWebM } from "./exporter";
+import { canExport, exportAuto } from "./exporter";
+import type { ExportMethod } from "./exporter";
+import { canEncode } from "./encode";
+import { reportExport } from "./sync";
 import { prepareAudio } from "./audio";
 
 type Props = {
   images: ProjectImage[];
   format: string;
   audio?: ProjectAudio;
+  projectId?: string;
   onClose: () => void;
   onSaveCaptions?: (map: Record<string, string>) => void;
   onSaveAudio?: (a: ProjectAudio) => void;
 };
 
-type Result = { url: string; size: number; name: string; withAudio: boolean };
+type Result = {
+  url: string;
+  size: number;
+  name: string;
+  withAudio: boolean;
+  method: ExportMethod;
+  seconds: number;
+  note?: string;
+};
 type Kind = "voice" | "music";
 
 const selectStyle = {
@@ -31,6 +43,7 @@ export default function Preview({
   images,
   format,
   audio: initialAudio,
+  projectId,
   onClose,
   onSaveCaptions,
   onSaveAudio,
@@ -51,6 +64,7 @@ export default function Preview({
   const [playing, setPlaying] = useState(false);
   const [secPer, setSecPer] = useState(4);
   const [mode, setMode] = useState<FitMode>("fill");
+  const [quality, setQuality] = useState<"720" | "540">("720");
   const [exporting, setExporting] = useState(false);
   const [progress, setProgress] = useState(0);
   const [exportError, setExportError] = useState("");
@@ -60,7 +74,7 @@ export default function Preview({
   const [audioError, setAudioError] = useState("");
   const perMs = secPer * 1000;
   const total = images.length * perMs;
-  const exportOk = canExport();
+  const exportOk = canEncode() || canExport();
   const maxW = format === "16:9" ? 560 : 360;
   const imagesKey = images.map((i) => i.id).join(",");
   const voiceBlob = audio.voice?.blob;
@@ -285,12 +299,16 @@ export default function Preview({
     const ctrl = new AbortController();
     abortRef.current = ctrl;
     const withAudio = !!(audio.voice || audio.music);
+    const startedAt = performance.now();
     try {
-      const dim = exportSize(format);
-      const blob = await exportWebM({
+      const base = exportSize(format);
+      const scale = quality === "540" ? 0.75 : 1;
+      const width = Math.round((base.width * scale) / 2) * 2;
+      const height = Math.round((base.height * scale) / 2) * 2;
+      const out = await exportAuto({
         clips: clipsRef.current,
-        width: dim.width,
-        height: dim.height,
+        width,
+        height,
         perMs,
         mode,
         audio: {
@@ -301,13 +319,17 @@ export default function Preview({
         signal: ctrl.signal,
       });
       const r: Result = {
-        url: URL.createObjectURL(blob),
-        size: blob.size,
+        url: URL.createObjectURL(out.blob),
+        size: out.blob.size,
         name: `pinoy-video-${Date.now()}.webm`,
         withAudio,
+        method: out.method,
+        seconds: Math.round((performance.now() - startedAt) / 100) / 10,
+        note: out.fallbackReason,
       };
       resultRef.current = r;
       setResult(r);
+      if (projectId) reportExport(projectId, out.blob.size, withAudio);
     } catch (e) {
       const msg = e instanceof Error ? e.message : "";
       setExportError(
@@ -483,16 +505,29 @@ export default function Preview({
           exporting ? (
             <>
               <p className="muted">
-                Nire-record... {progress}%. Huwag i-lock ang screen o magpalit ng app.
+                Ginagawa ang video... {progress}%. Huwag i-lock ang screen o magpalit ng app.
               </p>
               <button className="ghost small" onClick={() => abortRef.current?.abort()}>
                 Itigil
               </button>
             </>
           ) : (
-            <button className="primary" onClick={doExport} disabled={!ready}>
-              ⬇ I-export (WebM, 720p)
-            </button>
+            <>
+              <div style={{ marginBottom: 8 }}>
+                <select
+                  style={selectStyle}
+                  value={quality}
+                  onChange={(e) => setQuality(e.target.value as "720" | "540")}
+                  aria-label="Kalidad ng video"
+                >
+                  <option value="720">720p (mas malinaw)</option>
+                  <option value="540">540p (mas mabilis)</option>
+                </select>
+              </div>
+              <button className="primary" onClick={doExport} disabled={!ready}>
+                ⬇ I-export (WebM, {quality}p)
+              </button>
+            </>
           )
         ) : (
           <p className="muted">
@@ -519,8 +554,15 @@ export default function Preview({
           />
           <p className="muted" style={{ textAlign: "center" }}>
             WebM · {(result.size / 1048576).toFixed(1)} MB ·{" "}
-            {result.withAudio ? "may tunog" : "walang tunog"}
+            {result.withAudio ? "may tunog" : "walang tunog"} ·{" "}
+            {result.method === "smooth" ? "makinis, 30 fps" : "real-time (mas mababa ang fps)"} ·
+            tumagal ng {result.seconds}s
           </p>
+          {result.note && (
+            <p className="muted" style={{ textAlign: "center" }}>
+              Hindi nagamit ang makinis na paraan: {result.note}
+            </p>
+          )}
           <div style={{ textAlign: "center" }}>
             <a
               href={result.url}
