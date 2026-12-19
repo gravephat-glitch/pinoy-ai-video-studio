@@ -1,5 +1,7 @@
-import type { Clip, FitMode } from "./engine";
 import { renderFrame } from "./engine";
+import { canEncode, encodeWebM } from "./encode";
+import { fixWebmDuration } from "./webm";
+import type { ExportOptions } from "./exporttypes";
 
 const VIDEO_ONLY = ["video/webm;codecs=vp9", "video/webm;codecs=vp8", "video/webm"];
 const WITH_AUDIO = ["video/webm;codecs=vp9,opus", "video/webm;codecs=vp8,opus", "video/webm;codecs=opus"];
@@ -26,28 +28,12 @@ export function canExport(): boolean {
   );
 }
 
-export type ExportAudio = {
-  voice?: { blob: Blob; volume: number };
-  music?: { blob: Blob; volume: number };
-};
-
-type Options = {
-  clips: Clip[];
-  width: number;
-  height: number;
-  perMs: number;
-  mode: FitMode;
-  audio?: ExportAudio;
-  onProgress: (percent: number) => void;
-  signal?: AbortSignal;
-};
-
 async function decode(ctx: AudioContext, blob: Blob): Promise<AudioBuffer> {
   const data = await blob.arrayBuffer();
   return await ctx.decodeAudioData(data);
 }
 
-export async function exportWebM(o: Options): Promise<Blob> {
+export async function exportWebM(o: ExportOptions): Promise<Blob> {
   const hasAudio = !!(o.audio?.voice || o.audio?.music);
   const mime = pickMime(hasAudio);
   if (!mime || typeof HTMLCanvasElement.prototype.captureStream !== "function") {
@@ -140,7 +126,8 @@ export async function exportWebM(o: Options): Promise<Blob> {
         reject(new Error("Walang nairekord na video."));
         return;
       }
-      resolve(blob);
+      const elapsed = Math.min(performance.now() - startAt, total + 400);
+      fixWebmDuration(blob, elapsed).then(resolve, () => resolve(blob));
     };
 
     recorder.start(250);
@@ -195,4 +182,27 @@ export async function exportWebM(o: Options): Promise<Blob> {
     };
     requestAnimationFrame(tick);
   });
+}
+
+export type ExportMethod = "smooth" | "realtime";
+
+export async function exportAuto(
+  o: ExportOptions
+): Promise<{ blob: Blob; method: ExportMethod; fallbackReason?: string }> {
+  let fallbackReason: string | undefined;
+  if (canEncode()) {
+    try {
+      const blob = await encodeWebM(o);
+      return { blob, method: "smooth" };
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : "";
+      if (msg === "aborted") throw e;
+      fallbackReason = msg || "Hindi gumana ang makinis na paraan.";
+    }
+  } else {
+    fallbackReason = "Walang WebCodecs ang browser na ito.";
+  }
+  o.onProgress(0);
+  const blob = await exportWebM(o);
+  return { blob, method: "realtime", fallbackReason };
 }
