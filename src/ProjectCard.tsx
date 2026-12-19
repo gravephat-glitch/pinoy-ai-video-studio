@@ -170,6 +170,7 @@ export default function ProjectCard({ project, onSave, onRemove, onError }: Prop
           images={images}
           format={project.format ?? "9:16"}
           audio={project.audio}
+          projectId={project.id}
           onClose={() => setShowPreview(false)}
           onSaveCaptions={saveCaptions}
           onSaveAudio={saveAudio}
