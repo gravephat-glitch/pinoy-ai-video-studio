@@ -7,6 +7,8 @@ export type ProjectImage = {
   width: number;
   height: number;
   caption?: string;
+  seconds?: number;
+  effect?: string;
 };
 
 export type AudioTrack = {
@@ -27,6 +29,7 @@ export const DEFAULT_AUDIO: ProjectAudio = { voiceVol: 1, musicVol: 0.35 };
 export type StudioProject = SyncedProject & {
   images?: ProjectImage[];
   audio?: ProjectAudio;
+  exportFormat?: string;
 };
 
 export const MAX_IMAGES = 20;
