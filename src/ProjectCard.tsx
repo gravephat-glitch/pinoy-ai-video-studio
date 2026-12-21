@@ -78,6 +78,22 @@ export default function ProjectCard({ project, onSave, onRemove, onError }: Prop
     }
   }
 
+  async function saveImages(next: ProjectImage[]) {
+    try {
+      await onSave({ ...project, images: next });
+    } catch {
+      onError("Hindi na-save ang mga pagbabago sa timeline.");
+    }
+  }
+
+  async function changeFormat(f: string) {
+    try {
+      await onSave({ ...project, exportFormat: f });
+    } catch {
+      onError("Hindi na-save ang platform.");
+    }
+  }
+
   async function saveAudio(a: ProjectAudio) {
     try {
       await onSave({ ...project, audio: a });
@@ -168,12 +184,14 @@ export default function ProjectCard({ project, onSave, onRemove, onError }: Prop
       {showPreview && images.length > 0 && (
         <Preview
           images={images}
-          format={project.format ?? "9:16"}
+          format={project.exportFormat ?? project.format ?? "9:16"}
           audio={project.audio}
           projectId={project.id}
           onClose={() => setShowPreview(false)}
           onSaveCaptions={saveCaptions}
           onSaveAudio={saveAudio}
+          onSaveImages={saveImages}
+          onChangeFormat={changeFormat}
         />
       )}
 
