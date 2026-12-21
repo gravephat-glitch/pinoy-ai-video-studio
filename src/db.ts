@@ -29,7 +29,7 @@ export async function listProjects(): Promise<Project[]> {
   });
 }
 
-type WithAudio = Project & { audio?: unknown };
+type Local = Project & { audio?: unknown; exportFormat?: unknown };
 
 export async function addProject(project: Project): Promise<void> {
   const db = await openDb();
@@ -38,13 +38,15 @@ export async function addProject(project: Project): Promise<void> {
     const store = tx.objectStore(STORE);
     const getReq = store.get(project.id);
     getReq.onsuccess = () => {
-      const old = getReq.result as WithAudio | undefined;
-      const next = project as WithAudio;
-      if (next.audio === undefined && old && old.audio !== undefined) {
-        store.put({ ...next, audio: old.audio });
-      } else {
-        store.put(next);
+      const old = getReq.result as Local | undefined;
+      const next: Local = { ...(project as Local) };
+      if (old) {
+        if (next.audio === undefined && old.audio !== undefined) next.audio = old.audio;
+        if (next.exportFormat === undefined && old.exportFormat !== undefined) {
+          next.exportFormat = old.exportFormat;
+        }
       }
+      store.put(next);
     };
     getReq.onerror = () => reject(getReq.error);
     tx.oncomplete = () => resolve();
