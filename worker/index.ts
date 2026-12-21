@@ -186,55 +186,80 @@ function createServer(env: Env) {
   return server;
 }
 
+const SECURITY_HEADERS: Record<string, string> = {
+  "X-Content-Type-Options": "nosniff",
+  "Referrer-Policy": "no-referrer",
+  "X-Frame-Options": "DENY",
+  "Permissions-Policy": "camera=(), microphone=(), geolocation=()",
+};
+
+function withSecurity(res: Response): Response {
+  const headers = new Headers(res.headers);
+  for (const [k, v] of Object.entries(SECURITY_HEADERS)) headers.set(k, v);
+  return new Response(res.body, { status: res.status, statusText: res.statusText, headers });
+}
+
+async function route(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
+  const url = new URL(request.url);
+
+  if (url.pathname === "/mcp" || url.pathname.startsWith("/mcp/")) {
+    if (!env.MCP_TOKEN) {
+      return json({ error: "Hindi pa naka-set up ang server." }, 503);
+    }
+    if (!bearerOk(request, env.MCP_TOKEN)) {
+      return json({ error: "Unauthorized" }, 401, { "WWW-Authenticate": "Bearer" });
+    }
+    return createMcpHandler(() => createServer(env))(request, env, ctx);
+  }
+
+  if (url.pathname === "/api/projects" || url.pathname === "/api/projects/status") {
+    const isStatus = url.pathname === "/api/projects/status";
+    const method = isStatus ? "POST" : "GET";
+    if (request.method !== method) {
+      return json({ error: "Method not allowed" }, 405, { Allow: method });
+    }
+    if (!env.APP_TOKEN) {
+      return json({ error: "Hindi pa naka-set up ang server." }, 503);
+    }
+    if (!bearerOk(request, env.APP_TOKEN)) {
+      return json({ error: "Unauthorized" }, 401, { "WWW-Authenticate": "Bearer" });
+    }
+    if (!isStatus) {
+      const projects = await T.listManifests(env.JOBS);
+      return json({ projects }, 200, { "Cache-Control": "no-store" });
+    }
+    const text = await request.text();
+    if (text.length > 2048) return json({ error: "Masyadong malaki ang request." }, 413);
+    let body: unknown;
+    try {
+      body = JSON.parse(text);
+    } catch {
+      return json({ error: "Hindi valid na JSON." }, 400);
+    }
+    const parsed = statusBody.safeParse(body);
+    if (!parsed.success) return json({ error: "Maling laman ng request." }, 400);
+    const r = await T.applyStatusReport(env.JOBS, parsed.data);
+    if (!r.ok) return json({ error: "Hindi nahanap ang project." }, 404);
+    return json({ ok: true, status: r.data.status });
+  }
+
+  if (url.pathname.startsWith("/api/")) {
+    return json({ error: "Not found" }, 404);
+  }
+
+  return env.ASSETS.fetch(request);
+}
+
 export default {
   async fetch(request: Request, env: Env, ctx: ExecutionContext) {
-    const url = new URL(request.url);
-
-    if (url.pathname === "/mcp" || url.pathname.startsWith("/mcp/")) {
-      if (!env.MCP_TOKEN) {
-        return json({ error: "Hindi pa naka-set up ang server." }, 503);
-      }
-      if (!bearerOk(request, env.MCP_TOKEN)) {
-        return json({ error: "Unauthorized" }, 401, { "WWW-Authenticate": "Bearer" });
-      }
-      return createMcpHandler(() => createServer(env))(request, env, ctx);
+    const path = new URL(request.url).pathname;
+    const isMcp = path === "/mcp" || path.startsWith("/mcp/");
+    try {
+      const res = await route(request, env, ctx);
+      return isMcp ? res : withSecurity(res);
+    } catch {
+      const res = json({ error: "May error sa server. Subukan ulit mamaya." }, 500);
+      return isMcp ? res : withSecurity(res);
     }
-
-    if (url.pathname === "/api/projects" || url.pathname === "/api/projects/status") {
-      const isStatus = url.pathname === "/api/projects/status";
-      const method = isStatus ? "POST" : "GET";
-      if (request.method !== method) {
-        return json({ error: "Method not allowed" }, 405, { Allow: method });
-      }
-      if (!env.APP_TOKEN) {
-        return json({ error: "Hindi pa naka-set up ang server." }, 503);
-      }
-      if (!bearerOk(request, env.APP_TOKEN)) {
-        return json({ error: "Unauthorized" }, 401, { "WWW-Authenticate": "Bearer" });
-      }
-      if (!isStatus) {
-        const projects = await T.listManifests(env.JOBS);
-        return json({ projects }, 200, { "Cache-Control": "no-store" });
-      }
-      const text = await request.text();
-      if (text.length > 2048) return json({ error: "Masyadong malaki ang request." }, 413);
-      let body: unknown;
-      try {
-        body = JSON.parse(text);
-      } catch {
-        return json({ error: "Hindi valid na JSON." }, 400);
-      }
-      const parsed = statusBody.safeParse(body);
-      if (!parsed.success) return json({ error: "Maling laman ng request." }, 400);
-      const r = await T.applyStatusReport(env.JOBS, parsed.data);
-      if (!r.ok) return json({ error: "Hindi nahanap ang project." }, 404);
-      return json({ ok: true, status: r.data.status });
-    }
-
-    if (url.pathname.startsWith("/api/")) {
-      return json({ error: "Not found" }, 404);
-    }
-
-    return env.ASSETS.fetch(request);
   },
 };
