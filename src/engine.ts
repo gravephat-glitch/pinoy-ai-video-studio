@@ -3,10 +3,14 @@ export type FitMode = "fill" | "fit";
 
 export const EFFECTS: Effect[] = ["zoom-in", "pan-left", "pan-right", "zoom-out", "tilt-up"];
 
-export type Clip = { bitmap: ImageBitmap; effect: Effect; text?: string };
+export type Clip = { bitmap: ImageBitmap; effect: Effect; text?: string; ms?: number };
 
 export const FADE_MS = 600;
 const ZOOM = 1.15;
+
+export function totalMs(clips: Clip[], perClipMs: number): number {
+  return clips.reduce((sum, c) => sum + (c.ms ?? perClipMs), 0);
+}
 
 export function formatSize(format: string): { width: number; height: number } {
   if (format === "16:9") return { width: 960, height: 540 };
@@ -58,7 +62,8 @@ function drawCaption(
   const widest = Math.max(...lines.map((l) => ctx.measureText(l).width));
   const boxW = Math.min(W * 0.94, widest + size * 1.2);
   const left = (W - boxW) / 2;
-  const top = H * 0.9 - boxH;
+  const portrait = H > W * 1.3;
+  const top = H * (portrait ? 0.78 : 0.9) - boxH;
   ctx.fillStyle = "rgba(0,0,0,0.55)";
   ctx.beginPath();
   if (typeof ctx.roundRect === "function") {
@@ -135,19 +140,26 @@ export function renderFrame(
   ctx.fillRect(0, 0, W, H);
   const n = clips.length;
   if (n === 0) return;
-  const total = n * perClipMs;
+  const total = totalMs(clips, perClipMs);
   const t = Math.min(Math.max(tMs, 0), total - 0.001);
-  const i = Math.min(n - 1, Math.floor(t / perClipMs));
-  const local = t - i * perClipMs;
-  const span = perClipMs + FADE_MS;
+  let i = 0;
+  let start = 0;
+  while (i < n - 1 && t >= start + (clips[i].ms ?? perClipMs)) {
+    start += clips[i].ms ?? perClipMs;
+    i++;
+  }
+  const d = clips[i].ms ?? perClipMs;
+  const local = t - start;
+  const span = d + FADE_MS;
   const eff = local + (i > 0 ? FADE_MS : 0);
   drawClip(ctx, W, H, clips[i], eff / span, 1, mode);
-  const fadeStart = perClipMs - FADE_MS;
+  const fadeStart = d - FADE_MS;
   let nextAlpha = 0;
   if (i < n - 1 && local > fadeStart) {
     const f = local - fadeStart;
+    const nextSpan = (clips[i + 1].ms ?? perClipMs) + FADE_MS;
     nextAlpha = f / FADE_MS;
-    drawClip(ctx, W, H, clips[i + 1], f / span, nextAlpha, mode);
+    drawClip(ctx, W, H, clips[i + 1], f / nextSpan, nextAlpha, mode);
   }
   const current = clips[i].text;
   if (current) drawCaption(ctx, W, H, current, 1 - nextAlpha);
